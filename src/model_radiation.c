@@ -108,6 +108,19 @@ void jar_calc(double X[NDIM], double Kcon[NDIM],
 {
   jar_calc_dist(params->emission_type, 1, X, Kcon, jI, jQ, jU, jV, aI, aQ, aU, aV, rQ, rU, rV);
 
+  if (params->disable_stokes_v_emission) {
+    *jV = 0.;
+  }
+  if (params->disable_stokes_v_absorption) {
+    *aV = 0.;
+  }
+  if (params->disable_rho_v) {
+    *rV = 0.;
+  }
+  if (params->disable_rho_q) {
+    *rQ = 0.;
+  }
+
   // This wrapper can be used to call jar_calc_dist differently in e.g. funnel vs jet, or
   // depending on local fluid parameters, whatever
 }

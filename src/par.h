@@ -38,6 +38,10 @@ typedef struct params_t {
   // Whether to apply I > 0 "floor" when integrating forward the Stokes parameters
   // Probably harmless!
   int stokes_floors;
+  int disable_stokes_v_emission; // Toggle intrinsic Stokes V emissivity
+  int disable_stokes_v_absorption; // Toggle Stokes V absorptivity
+  int disable_rho_v; // Toggle Faraday rotation (rho_V)
+  int disable_rho_q; // Toggle Faraday conversion (rho_Q)
 
   int isolate_counterjet;
 

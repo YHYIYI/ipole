@@ -54,6 +54,10 @@ void load_par_from_argv(int argc, char *argv[], Params *params) {
 
   params->emission_type = 4;
   params->stokes_floors = 0;
+  params->disable_stokes_v_emission = 0;
+  params->disable_stokes_v_absorption = 0;
+  params->disable_rho_v = 0;
+  params->disable_rho_q = 0;
 
   params->isolate_counterjet = 0;
 
@@ -147,6 +151,10 @@ void try_set_parameter(const char *word, const char *value, Params *params) {
   set_by_word_val(word, value, "only_unpolarized", &(params->only_unpolarized), TYPE_INT);
   set_by_word_val(word, value, "emission_type", &(params->emission_type), TYPE_INT);
   set_by_word_val(word, value, "stokes_floors", &(params->stokes_floors), TYPE_INT);
+  set_by_word_val(word, value, "disable_stokes_v_emission", &(params->disable_stokes_v_emission), TYPE_INT);
+  set_by_word_val(word, value, "disable_stokes_v_absorption", &(params->disable_stokes_v_absorption), TYPE_INT);
+  set_by_word_val(word, value, "disable_rho_v", &(params->disable_rho_v), TYPE_INT);
+  set_by_word_val(word, value, "disable_rho_q", &(params->disable_rho_q), TYPE_INT);
   set_by_word_val(word, value, "counterjet", &(params->isolate_counterjet), TYPE_INT);
   set_by_word_val(word, value, "old_centering", &(params->old_centering), TYPE_INT);
 
@@ -251,5 +259,3 @@ void set_by_word_val(const char *word, const char *value, const char *key, void 
   }
 
 }
-
-
