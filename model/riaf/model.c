@@ -7,6 +7,9 @@
 #include "par.h"
 #include "tetrads.h"
 
+#include <ctype.h>
+#include <string.h>
+
 // Globals we're in charge of
 double M_unit;
 double L_unit;
@@ -30,6 +33,56 @@ double nth0, Te0, disk_h, pow_nth, pow_T;
 double keplerian_factor = 1.;
 double infall_factor = 0.;
 double r_isco;
+
+typedef enum {
+  B_GEOM_RADIAL,
+  B_GEOM_VERTICAL,
+  B_GEOM_DIPOLE,
+  B_GEOM_QUADRUPOLE,
+  B_GEOM_PARABOLIC,
+  B_GEOM_COMBINED,
+  B_GEOM_TOROIDAL
+} BFieldGeometry;
+
+static const double DIP_NU = 0.75;
+static const double DIP_MU = 4.0;
+static const double DIP_R0 = 4.0; // r_g
+
+static BFieldGeometry b_geometry = B_GEOM_TOROIDAL;
+static char b_geometry_name[STRLEN] = "toroidal";
+static double B0_target = 5.0; // value in gauss;
+static double parabolic_k = 0.75;
+static double combined_p0 = 0.0;
+static double B_scale = 1.0;
+static int B_scale_ready = 0;
+static int reverse_b_field = 0;
+static double b_direction_sign = 1.0;
+
+typedef struct {
+  double aphi;
+  double dA_dr;
+  double dA_dth;
+} AphiData;
+
+static int strings_equal_ci(const char *a, const char *b);
+static double hemisphere_sign(double cos_th);
+static double abs_cos_with_floor(double cos_th);
+static void set_b_geometry_from_name(void);
+static void invalidate_b_scale(void);
+static void ensure_b_scale_ready(void);
+static void update_b_scale(void);
+static void compute_aphi_data(double r, double th, AphiData *out);
+static void compute_aphi_radial(double r, double th, AphiData *out);
+static void compute_aphi_vertical(double r, double th, AphiData *out);
+static void compute_aphi_dipole(double r, double th, AphiData *out);
+static void compute_aphi_quadrupole(double r, double th, AphiData *out);
+static void compute_aphi_parabolic(double r, double th, AphiData *out);
+static void compute_aphi_combined(double r, double th, AphiData *out);
+static void compute_B_components_from_metric(double r, double th,
+                                             double bl_gcov[NDIM][NDIM],
+                                             double scale,
+                                             double B[NDIM]);
+static void update_b_direction(void);
 
 /**
  * This is a template for analytic problems, which consist of prescription:
@@ -78,6 +131,34 @@ void try_set_model_parameter(const char *word, const char *value)
   set_by_word_val(word, value, "keplerian_factor", &keplerian_factor, TYPE_DBL);
   set_by_word_val(word, value, "infall_factor", &infall_factor, TYPE_DBL);
 
+  int prev_reverse = reverse_b_field;
+  set_by_word_val(word, value, "reverse_b_field", &reverse_b_field, TYPE_INT);
+  if (reverse_b_field != prev_reverse) {
+    update_b_direction();
+  }
+
+  if (strings_equal_ci(word, "b_geometry")) {
+    strncpy(b_geometry_name, value, sizeof(b_geometry_name) - 1);
+    b_geometry_name[sizeof(b_geometry_name) - 1] = '\0';
+    set_b_geometry_from_name();
+    invalidate_b_scale();
+  }
+
+  if (strings_equal_ci(word, "B0")) {
+    sscanf(value, "%lf", &B0_target);
+    invalidate_b_scale();
+  }
+
+  if (strings_equal_ci(word, "combined_p0")) {
+    sscanf(value, "%lf", &combined_p0);
+    invalidate_b_scale();
+  }
+
+  if (strings_equal_ci(word, "parabolic_k")) {
+    sscanf(value, "%lf", &parabolic_k);
+    invalidate_b_scale();
+  }
+
   // Normal ipole pulls this, but we also need it for the GRRT problems
   // and this is easier than grabbing it from the 'params' struct
   //set_by_word_val(word, value, "freqcgs", &freqcgs, TYPE_DBL);
@@ -96,11 +177,17 @@ void init_model(double *tA, double *tB)
 
   // We already set stuff from parameters, so set_units here
   set_units();
+  set_b_geometry_from_name();
+  invalidate_b_scale();
+  ensure_b_scale_ready();
+  update_b_direction();
 
   fprintf(stderr, "Running RIAF model with a=%g, nth0=%g, Te0=%g, disk_h=%g, pow_nth=%g, pow_T=%g\n",
           a, nth0, Te0, disk_h, pow_nth, pow_T);
   fprintf(stderr, "Velocity model: Keplerian by %g, infall rate %g\n",
           keplerian_factor, infall_factor);
+  fprintf(stderr, "Magnetic geometry: %s, B0=%g G, combined_p0=%g, parabolic_k=%g\n",
+          b_geometry_name, B0_target, combined_p0, parabolic_k);
   // TODO B field when there are params
 }
 
@@ -137,6 +224,258 @@ void set_units()
   stopx[3] = 2*M_PI;
   MULOOP cstartx[mu] = startx[mu];
   MULOOP cstopx[mu] = stopx[mu];
+}
+
+static int strings_equal_ci(const char *a, const char *b)
+{
+  while (*a && *b) {
+    if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) {
+      return 0;
+    }
+    ++a;
+    ++b;
+  }
+  return *a == '\0' && *b == '\0';
+}
+
+static double hemisphere_sign(double cos_th)
+{
+  return cos_th >= 0.0 ? 1.0 : -1.0;
+}
+
+static double abs_cos_with_floor(double cos_th)
+{
+  return fmax(fabs(cos_th), 1e-12);
+}
+
+static void set_b_geometry_from_name(void)
+{
+  if (strings_equal_ci(b_geometry_name, "radial")) {
+    b_geometry = B_GEOM_RADIAL;
+  } else if (strings_equal_ci(b_geometry_name, "vertical")) {
+    b_geometry = B_GEOM_VERTICAL;
+  } else if (strings_equal_ci(b_geometry_name, "dipole")) {
+    b_geometry = B_GEOM_DIPOLE;
+  } else if (strings_equal_ci(b_geometry_name, "quadrupole")) {
+    b_geometry = B_GEOM_QUADRUPOLE;
+  } else if (strings_equal_ci(b_geometry_name, "parabolic")) {
+    b_geometry = B_GEOM_PARABOLIC;
+  } else if (strings_equal_ci(b_geometry_name, "combined")) {
+    b_geometry = B_GEOM_COMBINED;
+  } else {
+    b_geometry = B_GEOM_TOROIDAL;
+  }
+}
+
+static void invalidate_b_scale(void)
+{
+  B_scale_ready = 0;
+}
+static void ensure_b_scale_ready(void)
+{
+  if (!B_scale_ready) {
+    update_b_scale();
+  }
+}
+
+static void compute_aphi_radial(double r, double th, AphiData *out)
+{
+  (void)r;
+  double cos_th = cos(th);
+  double sin_th = sin(th);
+
+  out->aphi = 1.0 - fabs(cos_th);
+  out->dA_dr = 0.0;
+  out->dA_dth = sin(th) * hemisphere_sign(cos_th);
+}
+
+static void compute_aphi_vertical(double r, double th, AphiData *out)
+{
+  double cos_th = cos(th);
+  double sin_th = sin(th);
+
+  out->aphi = r * sin_th;
+  out->dA_dr = sin_th;
+  out->dA_dth = r * cos_th;
+}
+
+static void compute_aphi_dipole(double r, double th, AphiData *out)
+{
+  double cos_th = cos(th);
+  double sin_th = sin(th);
+  double abs_cos = abs_cos_with_floor(cos_th);
+
+  double Fm_pow = pow(abs_cos, DIP_NU);
+  double Fp_pow = pow(abs_cos, DIP_MU);
+  double Fm = 1.0 - Fm_pow;
+  double Fp = 1.0 + Fp_pow;
+  double lnFp = log(Fp);
+  double r_term = pow(r + DIP_R0, DIP_NU);
+
+  out->aphi = 0.5 * (r_term * Fm + 2.0 * Fp * (1.0 - lnFp));
+
+  out->dA_dr = (0.375*(1 - pow(cos(th),4)))/pow(4 + r,0.25);
+
+  out->dA_dth = pow(cos_th,3)*(2.*pow(4 + r,0.75) + 
+                  4.*log(1 + pow(cos_th,4)))*sin_th;
+}
+
+static void compute_aphi_quadrupole(double r, double th, AphiData *out)
+{
+  AphiData dip_data;
+  compute_aphi_dipole(r, th, &dip_data);
+  double cos_th = cos(th);
+  double sin_th = sin(th);
+
+  out->aphi = dip_data.aphi * cos_th;
+  out->dA_dr = dip_data.dA_dr;
+  out->dA_dth = (-1. - 0.5*pow(4 + r,0.75) + 
+     1.*log(1 + pow(cos_th,4)) + 
+     pow(cos_th,4)*
+      (-1. + 2.5*pow(4 + r,0.75) + 
+        5.*log(1 + pow(cos_th,4))))*sin_th;
+}
+
+static void compute_aphi_parabolic(double r, double th, AphiData *out)
+{
+  double cos_th = cos(th);
+  double sin_th = sin(th);
+  double abs_cos = fabs(cos_th);
+  double r_safe = fmax(r, 1e-12);
+  double radial_factor = pow(r_safe, parabolic_k);
+  double angular = 1.0 - abs_cos;
+
+  out->aphi = radial_factor * angular;
+  if (parabolic_k == 0.0) {
+    out->dA_dr = 0.0;
+  } else {
+    out->dA_dr = parabolic_k * pow(r_safe, parabolic_k - 1.0) * angular;
+  }
+  out->dA_dth = radial_factor * sin_th * hemisphere_sign(cos_th);
+}
+
+static void compute_aphi_combined(double r, double th, AphiData *out)
+{
+  double sin_th = sin(th);
+  double cos_th = cos(th);
+  double sin2 = sin_th * sin_th;
+  double cos2 = cos_th * cos_th;
+  double Sigma = r * r + a * a * cos2;
+  double Acoord = r * r + a * a;
+  double inv_Sigma = 1.0 / Sigma;
+  double inv_Sigma2 = inv_Sigma * inv_Sigma;
+  double Sigma_r = 2.0 * r;
+  double Sigma_th = -2.0 * a * a * cos_th * sin_th;
+
+  double g_tphi = -2.0 * a * r * sin2 * inv_Sigma;
+  double g_phiphi = (Acoord + 2.0 * a * a * r * sin2 * inv_Sigma) * sin2;
+
+  double C_num = Acoord * fabs(cos_th);
+  double C_den = r * r + a * a * cos2;
+  double C = 0.0;
+  if (C_den > SMALL) {
+    C = C_num / C_den;
+  }
+
+  out->aphi = g_phiphi + 2.0 * a * g_tphi + combined_p0 * C;
+
+  out->dA_dr = (2*pow(sin_th,2)*(pow(a,2)*combined_p0*r*fabs(cos_th) + pow(a,4)*r*pow(cos_th,4) + pow(r,2)*(2*pow(a,2) + pow(r,3) - pow(a,2)*pow(sin_th,2)) + 
+       pow(cos_th,2)*(-2*pow(a,4) + 2*pow(a,2)*pow(r,3) + pow(a,4)*pow(sin_th,2))))/pow(pow(r,2) + pow(a,2)*pow(cos_th,2),2);
+
+  out->dA_dth = (sin_th*(-2*pow(a,2)*combined_p0*(pow(a,2) + pow(r,2))*fabs(cos_th)*cos_th + 4*pow(a,2)*r*(pow(a,2)*(-2 + r) + pow(r,3))*pow(cos_th,3) + 
+       2*pow(a,4)*(pow(a,2) + pow(r,2))*pow(cos_th,5) + 2*r*cos_th*
+        (pow(a,2)*(-4 + r)*pow(r,2) + pow(r,5) - 4*pow(a,2)*(pow(a,2) - pow(r,2))*pow(sin_th,2) + 2*pow(a,4)*pow(sin_th,4) + 
+          pow(a,4)*pow(sin(2*th),2)) + (combined_p0*(pow(a,2) + pow(r,2))*(pow(a,2) + 2*pow(r,2) + pow(a,2)*cos(2*th)) * hemisphere_sign(cos_th))/2.))/
+   pow(pow(r,2) + pow(a,2)*pow(cos_th,2),2);
+}
+
+static void compute_aphi_data(double r, double th, AphiData *out)
+{
+  switch (b_geometry) {
+    case B_GEOM_RADIAL:
+      compute_aphi_radial(r, th, out);
+      break;
+    case B_GEOM_VERTICAL:
+      compute_aphi_vertical(r, th, out);
+      break;
+    case B_GEOM_DIPOLE:
+      compute_aphi_dipole(r, th, out);
+      break;
+    case B_GEOM_QUADRUPOLE:
+      compute_aphi_quadrupole(r, th, out);
+      break;
+    case B_GEOM_PARABOLIC:
+      compute_aphi_parabolic(r, th, out);
+      break;
+    case B_GEOM_COMBINED:
+      compute_aphi_combined(r, th, out);
+      break;
+    case B_GEOM_TOROIDAL:
+    default:
+      out->aphi = 0.0;
+      out->dA_dr = 0.0;
+      out->dA_dth = 0.0;
+      break;
+  }
+}
+
+static void compute_B_components_from_metric(double r, double th,
+                                             double bl_gcov[NDIM][NDIM],
+                                             double scale,
+                                             double B[NDIM])
+{
+  double gdet = gdet_func(bl_gcov); // sqrt{|g|}
+  double inv_gdet = 0.0;
+  if (gdet > SMALL) {
+    inv_gdet = 1.0 / gdet;
+  }
+
+  double Br = 0.0, Bth = 0.0, Bphi = 0.0;
+
+  if (b_geometry == B_GEOM_TOROIDAL) {
+    Bphi = inv_gdet;
+  } else {
+    AphiData data;
+    compute_aphi_data(r, th, &data);
+    Br = data.dA_dth * inv_gdet;
+    Bth = -data.dA_dr * inv_gdet;
+  }
+
+  B[0] = 0.0;
+  B[1] = scale * Br;
+  B[2] = scale * Bth;
+  B[3] = scale * Bphi;
+}
+
+static void update_b_scale(void)
+{
+  double r_ref = 3.0;
+  double th_ref = M_PI_2;
+  double bl_gcov[NDIM][NDIM];
+  gcov_bl(r_ref, th_ref, bl_gcov);
+
+  double B_tmp[NDIM];
+  compute_B_components_from_metric(r_ref, th_ref, bl_gcov, 1.0, B_tmp); //code unit
+
+  double Bsq = 0.0;
+  for (int i = 0; i < NDIM; ++i) {
+    for (int j = 0; j < NDIM; ++j) {
+      Bsq += B_tmp[i] * B_tmp[j] * bl_gcov[i][j];
+    }
+  }
+
+  double Bmag = sqrt(fabs(Bsq)) * B_unit; // gauss unit
+  if (Bmag > SMALL) {
+    B_scale = B0_target  / (Bmag); // code units
+  } else {
+    B_scale = 0.0;
+  }
+  B_scale_ready = 1;
+}
+
+static void update_b_direction(void)
+{
+  b_direction_sign = reverse_b_field ? -1.0 : 1.0;
 }
 
 void output_hdf5()
@@ -178,20 +517,25 @@ double get_model_thetae(double X[NDIM])
 
 double get_model_b(double X[NDIM])
 {
-  // double Ucon[NDIM],Bcon[NDIM];
-  // double Ucov[NDIM],Bcov[NDIM];
-  // double Kcon[NDIM] = {0}; // TODO interface change if we ever need a real one here
-  // get_model_fourv(X, Kcon, Ucon, Ucov, Bcon, Bcov);
-  // return sqrt(Bcon[0]*Bcov[0] + Bcon[1]*Bcov[1] + Bcon[2]*Bcov[2] + Bcon[3]*Bcov[3]) * B_unit;
+  ensure_b_scale_ready();
 
   double r, th;
   bl_coord(X, &r, &th);
-  double nth = get_model_ne(X);
-  // Get local field strength
-  double eps = 0.1;
-  double b = sqrt(8. * M_PI * eps * nth * MP * CL * CL / 6. / r);
-  if (b == 0) b = 1.e-6;
-  return b;
+  double bl_gcov[NDIM][NDIM];
+  gcov_bl(r, th, bl_gcov);
+
+  double B_lab[NDIM];
+  compute_B_components_from_metric(r, th, bl_gcov, B_scale, B_lab); //code units
+
+  double Bsq = 0.0;
+  for (int i = 0; i < NDIM; ++i) {
+    for (int j = 0; j < NDIM; ++j) {
+      Bsq += B_lab[i] * B_lab[j] * bl_gcov[i][j];
+    }
+  }
+
+  double Bmag = sqrt(fabs(Bsq)) * B_unit; // gauss units
+  return Bmag;
 }
 // TODO?
 double get_model_sigma(double X[NDIM]) {return 0.;}
@@ -212,13 +556,15 @@ void get_model_fourv(double X[NDIM], double Kcon[NDIM], double Ucon[NDIM], doubl
   gcov_func(X, gcov);
   gcon_func(gcov, gcon);
 
+  ensure_b_scale_ready();
+
   // Get the 4-velocity
   double bl_Ucon[NDIM];
+  double bl_Ucov[NDIM];
   double omegaK, omegaFF, omega;
   double K, ur, ut;
   if (r < Rh) {
     // Inside r_h, none
-    double bl_Ucov[NDIM];
     bl_Ucov[0] = -1;
     bl_Ucov[1] = 0.;
     bl_Ucov[2] = 0.;
@@ -303,7 +649,7 @@ void get_model_fourv(double X[NDIM], double Kcon[NDIM], double Ucon[NDIM], doubl
   // Transform to KS coordinates,
   double ks_Ucon[NDIM];
   bl_to_ks(X, bl_Ucon, ks_Ucon);
-  // then to our coordinates,
+  // then to our coordinates,  由 BL 坐标变到 KS 坐标再到代码的本地坐标
   vec_from_ks(X, ks_Ucon, Ucon);
 
   // and grab Ucov
@@ -313,7 +659,6 @@ void get_model_fourv(double X[NDIM], double Kcon[NDIM], double Ucon[NDIM], doubl
   // Check
 #if DEBUG
   //if (r < r_isco) { fprintf(stderr, "ur = %g\n", Ucon[1]); }
-  double bl_Ucov[NDIM];
   double dot_U = Ucon[0]*Ucov[0] + Ucon[1]*Ucov[1] + Ucon[2]*Ucov[2] + Ucon[3]*Ucov[3];
   double sum_U = Ucon[0]+Ucon[1]+Ucon[2]+Ucon[3];
   // Following condition gets handled better above
@@ -335,32 +680,27 @@ void get_model_fourv(double X[NDIM], double Kcon[NDIM], double Ucon[NDIM], doubl
   }
 #endif
 
-  // Use pure toroidal field,
-  // See Themis src/VRT2/src/AccretionFlows/mf_toroidal_beta.cpp/h
-  double bl_Bcon[NDIM];
-  bl_Bcon[0] = 0.0;
-  bl_Bcon[1] = 0.0;
-  bl_Bcon[2] = 0.0;
-  bl_Bcon[3] = 1.0;
+  double bl_B_lab[NDIM];
+  compute_B_components_from_metric(r, th, bl_gcov, B_scale, bl_B_lab);
 
-  // Transform to KS coordinates,
+  double bdotu = 0.0;
+  for (int mu = 1; mu < NDIM; ++mu) {
+    bdotu += bl_B_lab[mu] * bl_Ucov[mu];
+  }
+
+  double bl_bcon[NDIM];
+  bl_bcon[0] = bdotu;
+  double ut_bl = fabs(bl_Ucon[0]) > SMALL ? bl_Ucon[0] : (bl_Ucon[0] >= 0.0 ? SMALL : -SMALL);
+  for (int mu = 1; mu < NDIM; ++mu) {
+    bl_bcon[mu] = (bl_B_lab[mu] + bdotu * bl_Ucon[mu]) / ut_bl;
+  }
+
   double ks_Bcon[NDIM];
-  bl_to_ks(X, bl_Bcon, ks_Bcon);
-  // then to our coordinates,
-  vec_from_ks(X, ks_Bcon, Bcon);
-  normalize(Bcon, gcov);
-
-  // Compute u.b and subtract it, normalize to get_model_b
-  //project_out(Bcon, Ucon, gcov); ?
-  double BdotU = 0;
-  MULOOP BdotU += Bcon[mu] * Ucov[mu];
-  MULOOP Bcon[mu] += BdotU * Ucon[mu];
-  flip_index(Bcon, gcov, Bcov);
-  double Bsq = 0;
-  MULOOP Bsq += Bcon[mu] * Bcov[mu];
-  double bmag = fmax(get_model_b(X), 1e-10);
-  MULOOP Bcon[mu] *= bmag / sqrt(Bsq);
-
+  bl_to_ks(X, bl_bcon, ks_Bcon);
+  vec_from_ks(X, ks_Bcon, Bcon);// 由 BL 坐标变到 KS 坐标再到代码的本地坐标
+  for (int mu = 0; mu < NDIM; ++mu) {
+    Bcon[mu] *= b_direction_sign;
+  }
   flip_index(Bcon, gcov, Bcov);
 }
 
