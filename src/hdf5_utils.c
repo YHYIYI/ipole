@@ -560,7 +560,7 @@ int hdf5_read_full_array(void *data, const char *name, size_t rank, hsize_t *dim
 {
   hsize_t start[rank];
   for (int i=0; i<rank; i++) start[i] = 0;
-  return hdf5_write_array(data, name, rank, dims, start, dims, dims, start, hdf5_type);
+  return hdf5_read_array(data, name, rank, dims, start, dims, dims, start, hdf5_type);
 }
 
 // Ripped from old h5io.c, for histogramming

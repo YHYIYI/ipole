@@ -1007,6 +1007,7 @@ void print_image_stats(double *image, double *imageS, size_t nx, size_t ny, Para
   double Qtot = 0.;
   double Utot = 0.;
   double Vtot = 0.;
+  double Vabstot = 0.;
   size_t imax = 0;
   size_t jmax = 0;
   for (size_t i = 0; i < params.nx; i++) {
@@ -1019,6 +1020,7 @@ void print_image_stats(double *image, double *imageS, size_t nx, size_t ny, Para
         Qtot += imageS[(i*ny+j)*NIMG+1] * scale;
         Utot += imageS[(i*ny+j)*NIMG+2] * scale;
         Vtot += imageS[(i*ny+j)*NIMG+3] * scale;
+        Vabstot += fabs(imageS[(i*ny+j)*NIMG+3]) * scale;
         if (imageS[(i*ny+j)*NIMG+0] > Imax) {
           imax = i;
           jmax = j;
@@ -1037,6 +1039,7 @@ void print_image_stats(double *image, double *imageS, size_t nx, size_t ny, Para
   // output polarized transport information
   double LPfrac = 100.*sqrt(Qtot*Qtot+Utot*Utot)/Ftot;
   double CPfrac = 100.*Vtot/Ftot;
+  double CPabsfrac = 100.*Vabstot/Ftot;
   fprintf(stderr, "I,Q,U,V [Jy]: %g %g %g %g\n", Ftot, Qtot, Utot, Vtot);
-  fprintf(stderr, "LP,CP [%%]: %g %g\n", LPfrac, CPfrac);
+  fprintf(stderr, "LP,CP,CPabsfrac [%%]: %g %g %g\n", LPfrac, CPfrac, CPabsfrac);
 }
