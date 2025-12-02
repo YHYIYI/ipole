@@ -1,10 +1,10 @@
 # RIAF model options
 
-outfile image.h5
-
-a 0.9375
-Ne_unit 3e7
-Te_unit 3e11
+#outfile  data/riaf/full_rt/a+0.94_h0.5_i10_sub_aligned/c.h5
+outfile  data/test/q9.h5
+a 0.94
+Ne_unit 4e7
+Te_unit 4e11
 
 # Model parameters from Odyssey (proprietary)
 # c.f. Themis src/model/model_image_sed_fitted_riaf.cpp/h
@@ -12,21 +12,27 @@ Te_unit 3e11
 # Note that nth0/Te0 are in terms of Ne_unit & Te_unit, which should be used to set scale
 nth0 1
 Te0 1
-disk_h 0.1
+disk_h 0.5
 pow_nth -1.1
 pow_T -0.84
 
 # Inflow parameters for Shearing Inflow model from VRT2,
 # Themis src/VRT2/src/AccretionFlows/afv_shearing_inflow.cpp/h
-keplerian_factor 1.0
-infall_factor 0.0
+keplerian_factor 0.5
+infall_factor 0.5
 
 # RIAF model gives e- Ne/Te, so use Dexter emissivity fits
-emission_type 1
+emission_type 4
 
+#disable_stokes_v_absorption 1
+#disable_stokes_v_emission 1
+#disable_rho_v 1
+#disable_rho_q 1
+
+reverse_b_field 0
 # Camera location
 rcam 1000
-thetacam 85
+thetacam 90
 phicam 0
 
 # Camera FOV in r_g
@@ -45,3 +51,15 @@ freqcgs 230.e9
 
 # MBH in solar masses
 MBH 4.3e6
+
+#b_geometry parabolic
+b_geometry quadrupole
+#b_geometry radial
+#b_geometry vertical
+#b_geometry dipole
+#b_geometry combined
+#b_geometry toroidal
+
+combined_p0 -100
+
+B0 29
