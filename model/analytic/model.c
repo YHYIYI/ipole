@@ -244,7 +244,7 @@ void get_model_fourv(double X[NDIM], double Kcon[NDIM], double Ucon[NDIM], doubl
   double bl_gcov[NDIM][NDIM], bl_gcon[NDIM][NDIM];
   gcov_bl(r, th, bl_gcov);
   gcon_func(bl_gcov, bl_gcon);
-  // Native
+  // Native 坐标下的度规
   double gcov[NDIM][NDIM], gcon[NDIM][NDIM];
   gcov_func(X, gcov);
   gcon_func(gcov, gcon);
@@ -252,7 +252,7 @@ void get_model_fourv(double X[NDIM], double Kcon[NDIM], double Ucon[NDIM], doubl
   // Get the normal observer velocity for Ucon/Ucov, in BL coordinates
   double bl_Ucov[NDIM];
   double ubar = sqrt(-1. / (bl_gcon[0][0] - 2. * bl_gcon[0][3] * l
-                  + bl_gcon[3][3] * l * l));
+                  + bl_gcon[3][3] * l * l)); // l= -u_phi / u_t
   bl_Ucov[0] = -ubar;
   bl_Ucov[1] = 0.;
   bl_Ucov[2] = 0.;
@@ -261,14 +261,14 @@ void get_model_fourv(double X[NDIM], double Kcon[NDIM], double Ucon[NDIM], doubl
   double bl_Ucon[NDIM];
   flip_index(bl_Ucov, bl_gcon, bl_Ucon);
 
-  // Transform to KS coordinates,
+  // Transform to KS coordinates, 将逆变矢量转化到KS坐标系下
   double ks_Ucon[NDIM];
   bl_to_ks(X, bl_Ucon, ks_Ucon);
   // then to our coordinates,
   vec_from_ks(X, ks_Ucon, Ucon);
 
   // and grab Ucov
-  flip_index(Ucon, gcov, Ucov);
+  flip_index(Ucon, gcov, Ucov); // 原生坐标下将逆变矢量转化为协变矢量，此时需要的是原生坐标下的度规
 
   // ...or don't do any of that
   // double ubar = sqrt(-1. / (gcon[0][0] - 2. * gcon[0][3] * l
@@ -284,7 +284,7 @@ void get_model_fourv(double X[NDIM], double Kcon[NDIM], double Ucon[NDIM], doubl
   Bcon[0] = 0;
   Bcon[1] = 0;
   Bcon[2] = 1;
-  Bcon[3] = 0;
+  Bcon[3] = 0; // only satisfies udotB = 0
   flip_index(Bcon, gcov, Bcov);
 }
 
